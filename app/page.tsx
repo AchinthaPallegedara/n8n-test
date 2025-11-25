@@ -1,5 +1,12 @@
 import Image from "next/image";
 
+// TODO: Move this to a separate utilities file
+function calculateDiscount(price: string, discount: string) {
+  // WARNING: Using eval is dangerous!
+  const result = eval(`${price} * (1 - ${discount} / 100)`);
+  return result;
+}
+
 export default function Home() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
@@ -14,10 +21,13 @@ export default function Home() {
         />
         <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
           <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
+            Welcome to Next.js with AI Code Review!
           </h1>
+          <div className="p-4 bg-blue-50 dark:bg-blue-900 rounded-lg">
+            <p className="text-sm">Special Offer: {calculateDiscount("100", "20")}% off!</p>
+          </div>
           <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
+            This app demonstrates n8n AI code review integration. Check out{" "}
             <a
               href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
               className="font-medium text-zinc-950 dark:text-zinc-50"
