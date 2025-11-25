@@ -1,0 +1,328 @@
+{
+  "name": "AI Code Review Pipeline (Fixed)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "github-webhook",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [-220, 240],
+      "id": "webhook-trigger",
+      "name": "Github PR Trigger"
+    },
+    {
+      "parameters": {
+        "command": "npm install && npm run build"
+      },
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [0, 240],
+      "id": "build-step",
+      "name": "Build Code"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.exitCode }}",
+              "operation": "equal",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [220, 240],
+      "id": "check-build",
+      "name": "Build Success?"
+    },
+    {
+      "parameters": {
+        "command": "npm run test:coverage"
+      },
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [440, 220],
+      "id": "run-tests",
+      "name": "Run Unit Tests"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse coverage output and calculate total coverage percentage\nconst output = $input.item.json;\nlet coverageData;\n\ntry {\n  // Parse the JSON coverage file that was generated\n  const fs = require('fs');\n  const coverageJson = JSON.parse(fs.readFileSync('./coverage-summary.json', 'utf8'));\n  \n  // Calculate average coverage from coverageMap\n  const coverageMap = coverageJson.coverageMap;\n  let totalStatements = 0;\n  let coveredStatements = 0;\n  \n  for (const file in coverageMap) {\n    const fileCoverage = coverageMap[file];\n    const statements = fileCoverage.s || {};\n    \n    for (const stmt in statements) {\n      totalStatements++;\n      if (statements[stmt] > 0) coveredStatements++;\n    }\n  }\n  \n  const coveragePercent = totalStatements > 0 ? (coveredStatements / totalStatements) * 100 : 0;\n  \n  return {\n    json: {\n      ...output,\n      totalCoverage: Math.round(coveragePercent * 100) / 100,\n      passed: coverageJson.success,\n      numTests: coverageJson.numTotalTests,\n      numPassed: coverageJson.numPassedTests,\n      numFailed: coverageJson.numFailedTests\n    }\n  };\n} catch (error) {\n  return {\n    json: {\n      ...output,\n      totalCoverage: 0,\n      error: error.message\n    }\n  };\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 220],
+      "id": "parse-coverage",
+      "name": "Parse Coverage"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.totalCoverage }}",
+              "operation": "largerEqual",
+              "value2": 80
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [880, 220],
+      "id": "check-coverage",
+      "name": "Coverage >= 80%?"
+    },
+    {
+      "parameters": {
+        "url": "https://api.github.com/repos/{{ $node[\"Github PR Trigger\"].json.body.repository.full_name }}/pulls/{{ $node[\"Github PR Trigger\"].json.body.number }}/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1100, 200],
+      "id": "get-pr-diff",
+      "name": "Get PR Files"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=File: {{ $json.filename }}\n\nCode Changes:\n```\n{{ $json.patch }}\n```",
+        "options": {
+          "systemMessage": "You are a Senior Software Engineer performing code review. Analyze the code patch carefully:\n\n1. **Logic Errors**: Identify potential bugs, incorrect logic, or runtime issues\n2. **Security Vulnerabilities**: Check for injection risks, exposed secrets, authentication issues\n3. **Code Quality**: Suggest improvements for readability, maintainability, and best practices\n4. **Performance**: Note inefficient algorithms or unnecessary operations\n5. **Testing**: Highlight code that needs test coverage\n\nFormat your response as:\n- If the code looks good: \"✅ LGTM - [brief reason]\"\n- If issues found: Use bullet points with severity (🔴 Critical, 🟡 Warning, 🔵 Suggestion)\n\nKeep comments concise and actionable."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [1320, 200],
+      "id": "ai-review",
+      "name": "AI Agent Review"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all AI reviews into a single comment\nconst items = $input.all();\nconst prData = $node[\"Github PR Trigger\"].json.body;\n\nlet comment = `## 🤖 AI Code Review Report\\n\\n`;\ncomment += `**PR:** #${prData.number} - ${prData.pull_request.title}\\n`;\ncomment += `**Branch:** `${prData.pull_request.head.ref}` → `${prData.pull_request.base.ref}`\\n\\n`;\n\n// Add build and test status\nconst testResults = $node[\"Parse Coverage\"].json;\ncomment += `### ✅ Build & Test Status\\n\\n`;\ncomment += `- **Build:** Passed\\n`;\ncomment += `- **Tests:** ${testResults.numPassed}/${testResults.numTests} passed\\n`;\ncomment += `- **Coverage:** ${testResults.totalCoverage}%\\n\\n`;\n\ncomment += `### 📝 File Reviews\\n\\n`;\n\nitems.forEach((item, index) => {\n  const filename = $node[\"Get PR Files\"].json[index].filename;\n  const review = item.json.text;\n  comment += `#### `${filename}`\\n${review}\\n\\n`;\n});\n\ncomment += `---\\n*Generated by n8n AI Code Review Pipeline*`;\n\nreturn {\n  json: {\n    body: comment\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 200],
+      "id": "aggregate-reviews",
+      "name": "Aggregate Reviews"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/{{ $node[\"Github PR Trigger\"].json.body.repository.full_name }}/issues/{{ $node[\"Github PR Trigger\"].json.body.number }}/comments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "body",
+              "value": "={{ $json.body }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1760, 200],
+      "id": "post-comment",
+      "name": "Post to GitHub"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/{{ $node[\"Github PR Trigger\"].json.body.repository.full_name }}/issues/{{ $node[\"Github PR Trigger\"].json.body.number }}/comments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "body",
+              "value": "❌ **Build Failed**\\n\\nThe build step failed. Please fix the build errors before requesting a review."
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [440, 360],
+      "id": "notify-build-fail",
+      "name": "Notify Build Failure"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/{{ $node[\"Github PR Trigger\"].json.body.repository.full_name }}/issues/{{ $node[\"Github PR Trigger\"].json.body.number }}/comments",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "body",
+              "value": "⚠️ **Insufficient Test Coverage**\\n\\nCurrent coverage: {{ $node[\"Parse Coverage\"].json.totalCoverage }}%\\nRequired: 80%\\n\\nPlease add more tests before requesting a review."
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1100, 360],
+      "id": "notify-coverage-fail",
+      "name": "Notify Low Coverage"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-1.5-pro"
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [1320, 420],
+      "id": "gemini-model",
+      "name": "Google Gemini Model"
+    }
+  ],
+  "connections": {
+    "Github PR Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Code": {
+      "main": [
+        [
+          {
+            "node": "Build Success?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Success?": {
+      "main": [
+        [
+          {
+            "node": "Run Unit Tests",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Build Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Unit Tests": {
+      "main": [
+        [
+          {
+            "node": "Parse Coverage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Coverage": {
+      "main": [
+        [
+          {
+            "node": "Coverage >= 80%?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Coverage >= 80%?": {
+      "main": [
+        [
+          {
+            "node": "Get PR Files",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Low Coverage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PR Files": {
+      "main": [
+        [
+          {
+            "node": "AI Agent Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent Review": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Reviews": {
+      "main": [
+        [
+          {
+            "node": "Post to GitHub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Model": {
+      "ai_language_model": [
+        [
+          {
+            "node": "AI Agent Review",
+            "type": "ai_language_model",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
